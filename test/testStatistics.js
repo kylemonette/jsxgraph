@@ -53,6 +53,16 @@ describe("Test JXG.Mat.Statistics", function () {
         expect(JXG.Math.Statistics.boxplot(new Float64Array(data))).toEqual([1, 3, 5.5, 8, 10, []]);
     });
 
+    it("Median ignores NaN entries", function () {
+        expect(JXG.Math.Statistics.median([3, 1, NaN, 2, 5])).toEqual(2.5);
+        expect(JXG.Math.Statistics.median([5, NaN, 1, 4])).toEqual(4);
+        expect(JXG.Math.Statistics.median([NaN, 1, 2, 3])).toEqual(2);
+        expect(JXG.Math.Statistics.median(new Float64Array([3, NaN, 1]))).toEqual(2);
+        expect(JXG.Math.Statistics.median([4, 1, 3, 2])).toEqual(2.5);
+        expect(JXG.Math.Statistics.median([NaN, NaN])).toBeNaN();
+        expect(JXG.Math.Statistics.median([])).toEqual(0);
+    });
+
     it("TheilSenRegression", function () {
         var coords = function (x, y) {
             return x.map(function (v, i) {
@@ -66,6 +76,14 @@ describe("Test JXG.Mat.Statistics", function () {
         expect(JXG.Math.Statistics.TheilSenRegression(coords([0, 3, 0], [0, 0, 3]))).toEqual([
             1.5, -0.5, -1
         ]);
+    });
+
+    it("randomBinomial counts a success on the last trial", function () {
+        // Math.random() = 0.4 puts every success at trial 2, 4, 6, ... for p = 0.5
+        spyOn(Math, "random").and.returnValue(0.4);
+        expect(JXG.Math.Statistics.randomBinomial(2, 0.5)).toEqual(1);
+        expect(JXG.Math.Statistics.randomBinomial(4, 0.5)).toEqual(2);
+        expect(JXG.Math.Statistics.randomBinomial(5, 0.5)).toEqual(2);
     });
 
     it("divide returns the result of div", function () {
