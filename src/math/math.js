@@ -757,9 +757,18 @@ JXG.Math = {
     },
 
     /**
-     * Compute n-th real root of a real number. n must be strictly positive integer.
-     * If n is odd, the real n-th root exists and is negative.
-     * For n even, for negative valuees of x NaN is returned
+     * Compute n-th real root of a real number.
+     *
+     * Here, n must be a strictly positive integer.
+     * In case x is finite and positive:
+     *
+     * - the real n-th root exists
+     *
+     * In case x is negative:
+     *
+     * - for n odd, the real n-th root exists and is negative
+     * - for n even, NaN is returned
+     *
      * @param  {Number} x radicand. Must be non-negative, if n even.
      * @param  {Number} n index of the root. must be strictly positive integer.
      * @returns {Number} returns real root or NaN
@@ -770,29 +779,30 @@ JXG.Math = {
      * nthroot(-4, 2): NaN
      */
     nthroot: function (x, n) {
-        var inv;
+        var a, r;
 
         if (n <= 0 || Math.floor(n) !== n) {
             return NaN;
         }
 
-        inv = 1 / n;
-
         if (x === 0.0) {
             return 0.0;
         }
 
-        if (x > 0) {
-            return Math.exp(inv * Math.log(x));
-        }
-
-        // From here on, x is negative
-        if (n % 2 === 1) {
-            return -Math.exp(inv * Math.log(-x));
-        }
-
         // x negative, even root
-        return NaN;
+        if (x < 0 && n % 2 === 0) {
+            return NaN;
+        }
+
+        a = Math.abs(x);
+        r = Math.pow(a, 1 / n);
+        // Math.pow(a, 1 / n) can be an ulp or two off, so that exact roots like
+        // nthroot(64, 3) come out as 3.9999999999999996. One Newton step fixes that.
+        if (isFinite(r) && r > 0) {
+            r -= (Math.pow(r, n) - a) / (n * Math.pow(r, n - 1));
+        }
+
+        return x < 0 ? -r : r;
     },
 
     /**
@@ -1384,6 +1394,13 @@ JXG.Math = {
             n1 = n;
             d1 = d;
             it++;
+        }
+        // The fractional part rounded up to 1/1, e.g. 2.9995 with order 0.001.
+        // Carry it into the integer part, otherwise [sign, 2, 1, 1] stands for 3.
+        if (n === d && n > 0) {
+            lead += 1;
+            n = 0;
+            d = 1;
         }
         return [sign, lead, n, d];
     },
