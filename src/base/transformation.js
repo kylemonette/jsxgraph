@@ -351,6 +351,10 @@ JXG.extend(
                         yoff * (1 - this.matrix[2][2]) - xoff * this.matrix[2][1];
                 };
             } else if (type === 'rotate') {
+                // A numeric angle with an array center can be exported, but
+                // the live center array prevents merging this transformation.
+                this._numericRotation = typeof params[0] === 'number' &&
+                    Type.isArray(params[1]) && params[1].every(Number.isFinite);
                 if (params.length === 3) {
                     // angle, x, y
                     this.evalParam = Type.createEvalFunction(board, params, 3);
@@ -677,7 +681,7 @@ JXG.extend(
                             p = this.evalParam(2);
                         }
                         if (p.length === 3) {
-                            p.unshift(1);
+                            p = [1].concat(p);
                         }
                         m1[1][0] = -p[1];
                         m1[2][0] = -p[2];

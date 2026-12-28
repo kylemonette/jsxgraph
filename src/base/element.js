@@ -42,6 +42,9 @@ import EventEmitter from "../utils/event.js";
 import Color from "../utils/color.js";
 import Type from "../utils/type.js";
 
+// The global and board shadow options can both be replaced by booleans.
+var defaultShadow = Type.deepCopy(Options.elements.shadow);
+
 /**
  * Constructs a new GeometryElement object.
  * @class This is the parent class for all geometry elements like points, circles, lines, curves...
@@ -439,7 +442,7 @@ JXG.extend(
          * can not be detected automatically by JSXGraph. For example if a function graph is given by a function
          * which refers to coordinates of a point, calling addParents() is necessary.
          *
-         * @param {Array} parents Array of elements or ids of elements.
+         * @param {Array} parents Array of elements, their ids or their names.
          * Alternatively, one can give a list of objects as parameters.
          * @returns {JXG.Object} reference to the object itself.
          *
@@ -491,6 +494,8 @@ JXG.extend(
                 }
                 if (Type.isId(this.board, par[i])) {
                     this.parents.push(par[i]);
+                } else if (par[i] !== "" && Type.isName(this.board, par[i])) {
+                    this.parents.push(this.board.elementsByName[par[i]].id);
                 } else if (Type.exists(par[i].id)) {
                     this.parents.push(par[i].id);
                 }
@@ -501,13 +506,13 @@ JXG.extend(
         /**
          * Sets ids of elements to the array this.parents.
          * First, this.parents is cleared. See {@link JXG.GeometryElement#addParents}.
-         * @param {Array} parents Array of elements or ids of elements.
+         * @param {Array} parents Array of elements, their ids or their names.
          * Alternatively, one can give a list of objects as parameters.
          * @returns {JXG.Object} reference to the object itself.
          **/
         setParents: function (parents) {
             this.parents = [];
-            this.addParents(parents);
+            this.addParents.apply(this, arguments);
         },
 
         /**
@@ -542,52 +547,53 @@ JXG.extend(
          * @returns {JXG.Object} reference to the object itself
          */
         removeChild: function (obj) {
-            //var el, el2;
+            var id;
 
+            if (this.childElements[obj.id] !== obj) {
+                return this;
+            }
             delete this.childElements[obj.id];
+
+            // Only paths to this child and its descendants can have changed.
             this.removeDescendants(obj);
-            delete obj.ancestors[this.id];
-
-            /*
-             // I do not know if these addDescendants stuff has to be adapted to removeChild. A.W.
-            for (el in this.descendants) {
-                if (this.descendants.hasOwnProperty(el)) {
-                    delete this.descendants[el].ancestors[this.id];
-
-                    for (el2 in this.ancestors) {
-                        if (this.ancestors.hasOwnProperty(el2)) {
-                            this.descendants[el].ancestors[this.ancestors[el2].id] = this.ancestors[el2];
-                        }
-                    }
+            for (id in obj.descendants) {
+                if (obj.descendants.hasOwnProperty(id)) {
+                    this.removeDescendants(obj.descendants[id]);
                 }
             }
-
-            for (el in this.ancestors) {
-                if (this.ancestors.hasOwnProperty(el)) {
-                    for (el2 in this.descendants) {
-                        if (this.descendants.hasOwnProperty(el2)) {
-                            this.ancestors[el].descendants[this.descendants[el2].id] = this.descendants[el2];
-                        }
-                    }
-                }
-            }
-            */
             return this;
         },
 
         /**
-         * Removes the given object from the descendants list of this object and all its child objects.
-         * @param {JXG.GeometryElement} obj The element that is to be removed from the descendants list.
+         * Drop a dependency only when the last path to obj has disappeared.
+         * Propagate that change to direct parents, keeping both maps in sync.
+         * @param {JXG.GeometryElement} obj The former child or one of its descendants.
          * @private
-         * @returns {JXG.Object} reference to the object itself
+         * @returns {JXG.GeometryElement} Reference to this element.
          */
         removeDescendants: function (obj) {
-            var el;
+            var id, child, parent;
+
+            if (this.descendants[obj.id] !== obj) {
+                return this;
+            }
+            for (id in this.childElements) {
+                if (this.childElements.hasOwnProperty(id)) {
+                    child = this.childElements[id];
+                    if (child === obj || child.descendants[obj.id] === obj) {
+                        return this;
+                    }
+                }
+            }
 
             delete this.descendants[obj.id];
-            for (el in obj.childElements) {
-                if (obj.childElements.hasOwnProperty(el)) {
-                    this.removeDescendants(obj.childElements[el]);
+            delete obj.ancestors[this.id];
+            for (id in this.ancestors) {
+                if (this.ancestors.hasOwnProperty(id)) {
+                    parent = this.ancestors[id];
+                    if (parent.childElements[this.id] === this) {
+                        parent.removeDescendants(obj);
+                    }
                 }
             }
             return this;
@@ -1317,13 +1323,21 @@ JXG.extend(
                     // })
                     // Now, only the supplied label attributes are overwritten.
                     // Otherwise, the value of label would be {visible:false} only.
-                    if (Type.isObject(value) && Type.exists(this.visProp[key])) {
+                    // A null name is not a subelement and cannot replace the name lookup.
+                    if (key === "name" && value === null) {
+                        continue;
+                    }
+                    // Only tabindex and gradient support null as a scalar setting.
+                    if (key !== "tabindex" && !(key === "gradient" && value === null) &&
+                        Type.isObject(value) && Type.exists(this.visProp[key])) {
                         // this.visProp[key] = Type.merge(this.visProp[key], value);
                         if (!Type.isObject(this.visProp[key]) && value !== null && Type.isObject(value)) {
                             // Handle cases like key=firstarrow and
                             // firstarrow==false and value = { type:1 }.
                             // That is a primitive type is replaced by an object.
-                            this.visProp[key] = {};
+                            // A partial shadow still needs the filter's color, offset, etc.
+                            this.visProp[key] = key === "shadow" ?
+                                Type.deepCopy(defaultShadow, this.board.options.elements.shadow) : {};
                         }
                         Type.mergeAttr(this.visProp[key], value);
 
@@ -1334,9 +1348,9 @@ JXG.extend(
                             for (j = 0; j < le; j++) {
                                 this.labels[j].setAttribute(value);
                             }
-                        } else if (Type.exists(this[key])) {
+                        } else if (Type.exists(this[key]) && !Type.isFunction(this[key])) {
                             // Attribute looks like: point1: {...}
-                            // Handle this in the sub-element: this.point1.setAttribute({...})
+                            // Some options share their name with a method, e.g. shadow().
                             if (Type.isArray(this[key])) {
                                 for (j = 0; j < this[key].length; j++) {
                                     this[key][j].setAttribute(value);
@@ -1465,12 +1479,10 @@ JXG.extend(
                             }
                             break;
                         case "rotate":
-                            if (
-                                (this.elementClass === Const.OBJECT_CLASS_TEXT &&
-                                    this.evalVisProp('display') === 'internal') ||
-                                this.type === Const.OBJECT_TYPE_IMAGE
-                            ) {
-                                this.addRotation(value);
+                            if (this.elementClass === Const.OBJECT_CLASS_TEXT ||
+                                this.type === Const.OBJECT_TYPE_IMAGE) {
+                                this._set(key, value);
+                                this._setRotation(value);
                             }
                             break;
                         case "straightfirst":
@@ -1483,9 +1495,15 @@ JXG.extend(
                             }
                             break;
                         case "tabindex":
-                            if (Type.exists(this.rendNode)) {
-                                this.rendNode.setAttribute("tabindex", value);
-                                this._set(key, value);
+                            this._set(key, value);
+                            if (this.board.renderer.type === 'svg') {
+                                this.board.renderer.setTabindex(this);
+                            } else if (Type.exists(this.rendNode)) {
+                                if (Type.exists(value)) {
+                                    this.rendNode.setAttribute("tabindex", value);
+                                } else {
+                                    this.rendNode.removeAttribute("tabindex");
+                                }
                             }
                             break;
                         // case "ticksdistance":
@@ -1766,8 +1784,15 @@ JXG.extend(
          * the renderer, to remove the element completely you should use {@link JXG.Board#removeObject}.
          */
         remove: function () {
+            if (Type.exists(this.intervalCode)) {
+                this.stopAnimation();
+            }
             // this.board.renderer.remove(this.board.renderer.getElementById(this.id));
             this.board.renderer.remove(this.rendNode);
+            // SVG gradients live in <defs>, outside the element's own node.
+            if (this.gradNode) {
+                this.board.renderer.remove(this.gradNode);
+            }
 
             if (this.hasLabel) {
                 this.board.renderer.remove(this.board.renderer.getElementById(this.label.id));
@@ -1991,6 +2016,21 @@ JXG.extend(
             json.push("}");
 
             return json.join("");
+        },
+
+        // Replace only transforms installed by the rotate attribute.
+        _setRotation: function (angle) {
+            var previous = this._rotationTransforms,
+                start;
+
+            if (previous) {
+                this.transformations = this.transformations.filter(function (t) {
+                    return previous.indexOf(t) === -1;
+                });
+            }
+            start = this.transformations.length;
+            this.addRotation(angle);
+            this._rotationTransforms = this.transformations.slice(start);
         },
 
         /**

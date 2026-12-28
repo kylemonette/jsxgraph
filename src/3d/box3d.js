@@ -121,6 +121,7 @@ JXG.createAxes3D = function (board, parents, attributes) {
             // attr[na.toLowerCase()].lastArrow = false;
             axes[na] = view.create('axis3d', [from, to], attr[na.toLowerCase()]);
             axes[na].view = view;
+            view.inherits.push(axes[na]);
 
             ticks_attr = attr[na.toLowerCase()].ticks3d;
             ticks_attr.element3d = true;  // Needed to avoid update during change of view
@@ -133,6 +134,11 @@ JXG.createAxes3D = function (board, parents, attributes) {
                 axes[na + "Ticks"] = view.create("ticks3d", [from, [0, 0, 1], len, [0, 1, 0]], ticks_attr);
             }
             axes[na + "Ticks"].view = view;
+            axes[na].inherits.push(axes[na + "Ticks"]);
+            // View3D has no default visibility to pass down on the first update.
+            if (axes[na].evalVisProp('visible') === 'inherit') {
+                axes[na].prepareUpdate().updateVisibility(true);
+            }
         }
     }
 
@@ -338,6 +344,16 @@ JXG.createMesh3D = function (board, parents, attributes) {
     el.range1 = parents[4];
     el.range2 = parents[5];
 
+    // Count the intervals between multiples of the requested width.
+    function gridRange(start, end, step) {
+        var lo = start / step,
+            hi = end / step,
+            first = Math.ceil(lo - Number.EPSILON * Math.abs(lo)),
+            last = Math.floor(hi + Number.EPSILON * Math.abs(hi));
+
+        return [first * step, last * step, last - first];
+    }
+
     /**
      * @ignore
      */
@@ -357,6 +373,9 @@ JXG.createMesh3D = function (board, parents, attributes) {
 
         this.dataX = [];
         this.dataY = [];
+        if (!(step_u > 0 && step_v > 0)) {
+            return;
+        }
 
         if (Type.isFunction(this.point)) {
             q = this.point();
@@ -420,8 +439,8 @@ JXG.createMesh3D = function (board, parents, attributes) {
                     return q[2] + u * v1[2] + v * v2[2];
                 }
             ],
-            [Math.ceil(s1), Math.floor(e1), (Math.ceil(e1) - Math.floor(s1)) / step_u],
-            [Math.ceil(s2), Math.floor(e2), (Math.ceil(e2) - Math.floor(s2)) / step_v]
+            gridRange(s1, e1, step_u),
+            gridRange(s2, e2, step_v)
         );
         this.dataX = res[0];
         this.dataY = res[1];

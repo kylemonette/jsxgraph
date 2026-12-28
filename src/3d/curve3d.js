@@ -136,9 +136,8 @@ JXG.extend(
          */
         updateCoords: function() {
             var steps = this.evalVisProp('numberpointshigh'),
-                r, s, e, delta,
-                u, i,
-                c3d = [1, 0, 0, 0];
+                r, s, e, t,
+                u, i;
 
             this.points = [];
 
@@ -153,14 +152,24 @@ JXG.extend(
                     this.points.push([1, this._X[u], this._Y[u], this._Z[u]]);
                 }
             } else {
-                r = Type.evaluate(this.range);
+                r = Type.evaluate(this.range) || [];
                 s = Type.evaluate(r[0]);
                 e = Type.evaluate(r[1]);
-                delta = (e - s) / (steps - 1);
-                for (i = 0, u = s; i < steps && u <= e; i++, u += delta) {
-                    c3d = this.F(u);
-                    c3d.unshift(1);
-                    this.points.push(c3d);
+
+                // Preserve the sample count for fractional values.
+                steps = steps > 1 && s < e ? Math.floor(steps) : Math.ceil(steps);
+                if (Number.isSafeInteger(steps) && Number.isFinite(s) && Number.isFinite(e) && s <= e) {
+                    for (i = 0; i < steps; i++) {
+                        if (i === steps - 1 && i > 0) {
+                            u = e;
+                        } else if (i === 0 || s === e) {
+                            u = s;
+                        } else {
+                            t = i / (steps - 1);
+                            u = (1 - t) * s + t * e;
+                        }
+                        this.points.push([1].concat(this.F(u)));
+                    }
                 }
             }
             this.numberPoints = this.points.length;
@@ -191,9 +200,6 @@ JXG.extend(
             for (i = 0; i < t.length; i++) {
                 t[i].update();
             }
-            if (c3d.length === 3) {
-                c3d.unshift(1);
-            }
 
             if (this === this.baseElement) {
                 if (Type.exists(this._F)) {
@@ -204,8 +210,7 @@ JXG.extend(
             } else {
                 c3d = this.baseElement.evalF(u);
             }
-            c3d.unshift(1);
-            c3d = Mat.matVecMult(t[0].matrix, c3d);
+            c3d = Mat.matVecMult(t[0].matrix, [1].concat(c3d));
             for (i = 1; i < t.length; i++) {
                 c3d = Mat.matVecMult(t[i].matrix, c3d);
             }
@@ -477,9 +482,9 @@ JXG.createCurve3D = function (board, parents, attributes) {
     el.inherits.push(el.element2D);
     el.element2D.setParents(el);
 
-    el.element2D.prepareUpdate().update();
     if (!board.isSuspendedUpdate) {
-        el.element2D.updateVisibility().updateRenderer();
+        el.prepareUpdate().update();
+        el.element2D.fullUpdate();
     }
 
     return el;
@@ -685,9 +690,7 @@ JXG.createVectorfield3D = function (board, parents, attributes) {
                         continue;
                     }
 
-                    v[0] *= scale;
-                    v[1] *= scale;
-                    v[2] *= scale;
+                    v = [v[0] * scale, v[1] * scale, v[2] * scale];
                     Type.concat(this.dataX, [x, x + v[0], NaN]);
                     Type.concat(this.dataY, [y, y + v[1], NaN]);
                     Type.concat(this.dataZ, [z, z + v[2], NaN]);
@@ -723,6 +726,12 @@ JXG.createVectorfield3D = function (board, parents, attributes) {
     Type.extendInstanceMethodMap(el, {
         setF: "setF"
     });
+
+    // The underlying curve was created before the field sampler was installed.
+    if (!board.isSuspendedUpdate) {
+        el.prepareUpdate().update();
+        el.element2D.fullUpdate();
+    }
 
     return el;
 };

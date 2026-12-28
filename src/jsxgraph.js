@@ -157,8 +157,12 @@ JXG.JSXGraph = {
             boxid = box;
         }
 
-        // If attrRenderer is not supplied take the first available renderer
+        // Explicit SVG and canvas requests can work even when feature detection fails.
         if (attrRenderer === undefined || attrRenderer === 'auto') {
+            attrRenderer = this.rendererType;
+        } else if (attrRenderer !== 'svg' && attrRenderer !== 'canvas' && attrRenderer !== 'no' &&
+                   !(attrRenderer === 'vml' && Env.supportsVML())) {
+            JXG.warn("Renderer '" + attrRenderer + "' is unavailable. Using '" + this.rendererType + "' instead.");
             attrRenderer = this.rendererType;
         }
         // create the renderer
@@ -179,11 +183,12 @@ JXG.JSXGraph = {
      * Merge the user supplied attributes with the attributes in options.js
      *
      * @param {Object} attributes User supplied attributes
+     * @param {Object} [options] Board options, including any theme supplied by initBoard
      * @returns {Object} Merged attributes for the board
      *
      * @private
      */
-    _setAttributes: function (attributes, options) {
+    _setAttributes: function (attributes, options = Type.deepCopy(Options, {}, true)) {
         // merge attributes
         var attr = Type.copyAttributes(attributes, options, 'board'),
 
@@ -207,7 +212,7 @@ JXG.JSXGraph = {
         // Treat moveTarget separately, because deepCopy will not work here.
         // Reason: moveTarget will be an HTML node and it is prevented that Type.deepCopy will copy it.
         attr.movetarget =
-            attributes.moveTarget || attributes.movetarget || options.board.moveTarget;
+            attributes.moveTarget || attributes.movetarget || options.board.movetarget;
 
         return attr;
     },
@@ -754,7 +759,7 @@ JXG.JSXGraph = {
             attr
         );
         this._fillBoard(board, attr, dimensions);
-        FileReader.parseString(string, board, format, true, callback);
+        FileReader.parseString(string, board, format, callback);
 
         return board;
     },
@@ -773,13 +778,21 @@ JXG.JSXGraph = {
 
         this._removeARIANodes(board);
         board.removeEventHandlers();
+        if (Type.exists(board.animationIntervalCode)) {
+            board.stopAllAnimation();
+        }
         board.suspendUpdate();
 
-        // Remove all objects from the board.
-        for (el in board.objects) {
-            if (board.objects.hasOwnProperty(el)) {
-                board.objects[el].remove();
+        // Each registered object gets its own remove call, including parts of composite elements.
+        board._isFreeing = true;
+        try {
+            for (el in board.objects) {
+                if (board.objects.hasOwnProperty(el)) {
+                    board.objects[el].remove();
+                }
             }
+        } finally {
+            board._isFreeing = false;
         }
 
         // Remove all the other things, left on the board, XHTML save

@@ -641,6 +641,13 @@ JXG.Board = function (container, renderer, id,
     this._change3DView = false;
 
     /**
+     * The active pointer ID and number of 3D views using it for navigation.
+     * @type Object|null
+     * @private
+     */
+    this._view3DPointer = null;
+
+    /**
      * A bounding box for the selection
      * @type Array
      * @default [ [0,0], [0,0] ]
@@ -1025,46 +1032,25 @@ JXG.extend(
                 ownerDoc = this.document.ownerDocument || this.document,
                 docElement = ownerDoc.documentElement || this.document.body.parentNode,
                 docBody = ownerDoc.body,
-                container = this.containerObj,
-                zoom,
-                o;
+                container = this.containerObj;
 
-            /**
-             * During drags and origin moves the container element is usually not changed.
-             * Check the position of the upper left corner at most every 1000 msecs
-             */
-            if (
-                this.cPos.length > 0 &&
-                (this.mode === this.BOARD_MODE_DRAG ||
-                    this.mode === this.BOARD_MODE_MOVE_ORIGIN ||
-                    new Date().getTime() - this.positionAccessLast < 1000)
-            ) {
-                return this.cPos;
-            }
-            this.positionAccessLast = new Date().getTime();
-
-            // Check if getBoundingClientRect exists. If so, use this as this covers *everything*
-            // even CSS3D transformations etc.
-            // Supported by all browsers but IE 6, 7.
+            // Scrolling or a layout shift can move the board even during a drag.
+            // Reuse the border and padding calculation only at the same position.
             if (container.getBoundingClientRect) {
                 crect = container.getBoundingClientRect();
-
-                zoom = 1.0;
-                // Recursively search for zoom style entries.
-                // This is necessary for reveal.js on webkit.
-                // It fails if the user does zooming
-                o = container;
-                while (o && Type.exists(o.parentNode)) {
-                    if (
-                        Type.exists(o.style) &&
-                        Type.exists(o.style.zoom) &&
-                        o.style.zoom !== ''
-                    ) {
-                        zoom *= parseFloat(o.style.zoom);
-                    }
-                    o = o.parentNode;
+                if (this.cPos.length > 0 && this._containerRect &&
+                    crect.left === this._containerRect.left && crect.top === this._containerRect.top &&
+                    (this.mode === this.BOARD_MODE_DRAG ||
+                        this.mode === this.BOARD_MODE_MOVE_ORIGIN ||
+                        Date.now() - this.positionAccessLast < 1000)
+                ) {
+                    return this.cPos;
                 }
-                cPos = [crect.left * zoom, crect.top * zoom];
+                this._containerRect = crect;
+                this.positionAccessLast = Date.now();
+
+                // The client rectangle already includes CSS zoom.
+                cPos = [crect.left, crect.top];
 
                 // add border width
                 cPos[0] += Env.getProp(container, 'border-left-width');
@@ -1532,7 +1518,9 @@ JXG.extend(
                 ),
                 drag,
                 dragScrCoords,
-                newDragScrCoords;
+                newDragScrCoords,
+                moved,
+                canvasPoint;
 
             if (!(o && o.obj)) {
                 return;
@@ -1577,27 +1565,45 @@ JXG.extend(
                 o.targets[0].Xprev = newPos.scrCoords[1];
                 o.targets[0].Yprev = newPos.scrCoords[2];
             }
-            // This may be necessary for some gliders and labels
+            // Canvas draws points in layer order during the board update. Painting
+            // here would overdraw a translucent point even if snapping kept it still.
+            // Text and images can be gliders too. Keep their renderer updates.
+            canvasPoint = this.renderer.type === 'canvas' &&
+                drag.elementClass === Const.OBJECT_CLASS_POINT &&
+                (drag.type === Const.OBJECT_TYPE_POINT || drag.type === Const.OBJECT_TYPE_GLIDER);
+
+            // Keep both coordinate updates for gliders and labels.
             if (Type.exists(drag.coords)) {
-                drag.prepareUpdate().update(false).updateRenderer();
-                this.updateInfobox(drag);
-                drag.prepareUpdate().update(true).updateRenderer();
+                drag.prepareUpdate().update(false);
+                if (!canvasPoint) {
+                    drag.updateRenderer();
+                }
+                drag.prepareUpdate().update(true);
+                if (!canvasPoint) {
+                    drag.updateRenderer();
+                }
             }
 
             if (drag.coords) {
                 newDragScrCoords = drag.coords.scrCoords;
             }
             // No updates for very small movements of coordsElements
-            if (
-                !drag.coords ||
+            moved = !drag.coords ||
                 dragScrCoords[1] !== newDragScrCoords[1] ||
-                dragScrCoords[2] !== newDragScrCoords[2]
-            ) {
+                dragScrCoords[2] !== newDragScrCoords[2];
+            if (moved) {
                 drag.triggerEventHandlers([type + 'drag', 'drag'], [evt]);
+            }
+            // A drag handler may have snapped the point with moveTo().
+            if (drag.coords) {
+                this.updateInfobox(drag);
+            }
+            if (moved) {
                 // Update all elements of the board
                 this.update(drag);
             }
-            drag.highlight(true);
+            // Forcing a second Canvas redraw would erase drawings from update handlers.
+            drag.highlight(!canvasPoint);
             this.triggerEventHandlers(['mousehit', 'hit'], [evt, drag]);
 
             drag.lastDragTime = new Date();
@@ -2146,6 +2152,11 @@ JXG.extend(
          */
         removeResizeEventHandlers: function () {
             var i, e;
+            if (Type.exists(this._resizeTimeout)) {
+                window.clearTimeout(this._resizeTimeout);
+                this._resizeTimeout = null;
+                this._isResizing = false;
+            }
             if (this.resizeHandlers.length > 0 && Env.isBrowser) {
                 for (i = 0; i < this.resizeHandlers.length; i++) {
                     e = this.resizeHandlers[i];
@@ -2835,13 +2846,18 @@ JXG.extend(
             }
 
             if (Type.evaluate(this.attr.movetarget) === null &&
-                Type.exists(evt.target) && Type.exists(evt.target.releasePointerCapture)) {
+                Type.exists(evt.target) && Type.exists(evt.target.hasPointerCapture) &&
+                evt.target.hasPointerCapture(evt.pointerId)) {
                 evt.target.releasePointerCapture(evt.pointerId);
             }
 
             if (!object && evt.isPrimary) {
                 // First finger down. To be on the safe side this._board_touches is cleared.
                 // this._pointerClearTouches();
+            }
+
+            if (evt.pointerType === 'mouse') {
+                this._pressedMouse = evt.buttons > 0 ? evt : null;
             }
 
             if (!this.hasPointerUp) {
@@ -2913,8 +2929,8 @@ JXG.extend(
                 num: evt.pointerId,
                 X: pos[0],
                 Y: pos[1],
-                Xprev: NaN,
-                Yprev: NaN,
+                Xprev: pos[0],
+                Yprev: pos[1],
                 Xstart: [],
                 Ystart: [],
                 Zstart: []
@@ -3167,11 +3183,6 @@ JXG.extend(
          * @returns {Boolean}
          */
         pointerMoveListener: function (evt) {
-            var i, j, pos,
-                eps,
-                touchTargets,
-                type = 'mouse'; // in case of no browser
-
             if (
                 this._getPointerInputDevice(evt) === 'touch' &&
                 !this._isPointerRegistered(evt)
@@ -3182,9 +3193,35 @@ JXG.extend(
                 return this.BOARD_MODE_NONE;
             }
 
+            // A dialog can swallow pointerup. End at the last pressed position,
+            // before throttling, without treating missing button data as a release.
+            if (this._pressedMouse && evt.pointerType === 'mouse' &&
+                evt.pointerId === this._pressedMouse.pointerId) {
+                if (evt.buttons === 0) {
+                    return this.pointerUpListener(this._pressedMouse);
+                }
+                this._pressedMouse = evt;
+            }
+
             if (!this.checkFrameRate(evt)) {
+                if (this.mode === this.BOARD_MODE_DRAG || this.mode === this.BOARD_MODE_MOVE_ORIGIN) {
+                    this._pendingMoves = this._pendingMoves || {};
+                    this._pendingMoves[evt.pointerId] = evt;
+                }
                 return false;
             }
+            if (this._pendingMoves) {
+                delete this._pendingMoves[evt.pointerId];
+            }
+            return this._handlePointerMove(evt);
+        },
+
+        /** @private */
+        _handlePointerMove: function (evt) {
+            var i, j, pos,
+                eps,
+                touchTargets,
+                type = 'mouse'; // in case of no browser
 
             if (this.mode !== this.BOARD_MODE_DRAG) {
                 this.dehighlightAll();
@@ -3286,7 +3323,15 @@ JXG.extend(
         pointerUpListener: function (evt) {
             var i, j, found, eh,
                 touchTargets,
+                pending = evt && this._pendingMoves && this._pendingMoves[evt.pointerId],
                 updateNeeded = false;
+
+            this._pressedMouse = null;
+            this._pendingMoves = null;
+            // Apply the final throttled move before up handlers see the object.
+            if (pending && evt.type !== 'pointercancel') {
+                this._handlePointerMove(pending);
+            }
 
             this.triggerEventHandlers(['touchend', 'up', 'pointerup', 'MSPointerUp'], [evt]);
             this.displayInfobox(false);
@@ -3308,6 +3353,11 @@ JXG.extend(
 
             this.finalizeSketchCurve(evt);
             this.originMoveEnd();
+            // View3D's document listener runs after this one. Include dependent
+            // 2D elements in the existing release update of the owning pointer.
+            if (evt && this._view3DPointer && evt.pointerId === this._view3DPointer.id) {
+                this._change3DView = false;
+            }
             this.update();
 
             // selection
@@ -3355,7 +3405,8 @@ JXG.extend(
                 }
             }
 
-            if (this.hasPointerUp) {
+            // Another pointer may lift before the one rotating the view.
+            if (this.hasPointerUp && (!this._view3DPointer || this._view3DPointer.id === evt.pointerId)) {
                 if (window.navigator.msPointerEnabled) {
                     // IE10-
                     Env.removeEvent(this.document, 'MSPointerUp', this.pointerUpListener, this);
@@ -3533,8 +3584,8 @@ JXG.extend(
                             num: i,
                             X: evtTouches[i].screenX,
                             Y: evtTouches[i].screenY,
-                            Xprev: NaN,
-                            Yprev: NaN,
+                            Xprev: pos[0],
+                            Yprev: pos[1],
                             Xstart: [],
                             Ystart: [],
                             Zstart: []
@@ -3974,8 +4025,8 @@ JXG.extend(
                         {
                             X: pos[0],
                             Y: pos[1],
-                            Xprev: NaN,
-                            Yprev: NaN
+                            Xprev: pos[0],
+                            Yprev: pos[1]
                         }
                     ]
                 };
@@ -4151,6 +4202,21 @@ JXG.extend(
         },
 
         /**
+         * Leave native keyboard handling to form controls and editable content.
+         * Inside a shadow root, the event target may be the host.
+         * @private
+         */
+        _isKeyboardInput: function (evt) {
+            var doc = this.containerObj.shadowRoot || this.document;
+
+            function isInput(el) {
+                return el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/i.test(el.tagName));
+            }
+
+            return isInput(evt.target) || isInput(doc.activeElement);
+        },
+
+        /**
          * Allow moving of JSXGraph elements with arrow keys.
          * The selection of the element is done with the tab key. For this,
          * the attribute 'tabindex' of the element has to be set to some number (default=0).
@@ -4162,7 +4228,8 @@ JXG.extend(
          * Zooming is triggered with the keys +, o, -, if
          * the pan key (shift or ctrl - depending on the board attributes) is pressed.
          *
-         * Keyboard control (move, pan, and zoom) is disabled if an HTML element of type input or textarea has received focus.
+         * Keyboard control (move, pan, and zoom) is disabled when an input, textarea,
+         * select or editable element has focus.
          *
          * @param  {Event} evt The browser's event object
          *
@@ -4173,7 +4240,7 @@ JXG.extend(
          */
         keyDownListener: function (evt) {
             var id_node = evt.target.id,
-                id, el, res, doc,
+                id, el, res,
                 sX = 0,
                 sY = 0,
                 // dx, dy are provided in screen units and
@@ -4186,7 +4253,7 @@ JXG.extend(
                 dir,
                 actPos;
 
-            if (!this.attr.keyboard.enabled || id_node === '') {
+            if (!this.attr.keyboard.enabled || id_node === '' || this._isKeyboardInput(evt)) {
                 return false;
             }
 
@@ -4197,15 +4264,6 @@ JXG.extend(
 
             // dx = Math.round(dx * u) / u;
             // dy = Math.round(dy * u) / u;
-
-            // An element of type input or textarea has focus, get out of here.
-            doc = this.containerObj.shadowRoot || document;
-            if (doc.activeElement) {
-                el = doc.activeElement;
-                if (el.tagName === 'INPUT' || el.tagName === 'textarea') {
-                    return false;
-                }
-            }
 
             // Get the JSXGraph id from the id of the SVG node.
             id = id_node.replace(this.containerObj.id + '_', '');
@@ -4322,7 +4380,6 @@ JXG.extend(
                     // Otherwise the position is set by a translation.
                     if (Type.exists(el.coords)) {
                         el.setPosition(JXG.COORDS_BY_USER, dir);
-                        this.updateInfobox(el);
                     } else {
                         this.displayInfobox(false);
                         el.setPositionDirectly(
@@ -4334,8 +4391,14 @@ JXG.extend(
 
                     this.triggerEventHandlers(['keymove', 'move'], [evt, this.mode]);
                     el.triggerEventHandlers(['keydrag', 'drag'], [evt]);
+                    if (Type.exists(el.coords)) {
+                        this.updateInfobox(el);
+                    }
                     this.mode = this.BOARD_MODE_NONE;
                 }
+            } else {
+                // An unassigned modifier may belong to a View3D shortcut or the browser.
+                done = false;
             }
 
             this.update();
@@ -4469,8 +4532,8 @@ JXG.extend(
             var w = width,
                 h = height,
                 bb, x, y, p,
+                changed, uninitialized, useUnits,
                 css,
-                // dim,
                 width_adjustment, height_adjustment;
 
             if (width === undefined) {
@@ -4509,78 +4572,44 @@ JXG.extend(
                 return this;
             }
 
-            // If bounding box is not yet initialized, do it now.
-            // This has to be done if the board is invisible at initialization time
-            // and becomes visible now (i.e. resizeObserver acts).
-            bb = this.getBoundingBox();
+            // The first observer delivery can already differ from initBoard.
+            // Compare it at clientWidth/clientHeight precision. Later observer
+            // measurements use the same precision as one another.
+            useUnits = this.attr.unitx || this.attr.unity;
+            if (Type.exists(this._prevDim)) {
+                changed = this._prevDim.w !== w || this._prevDim.h !== h;
+            } else {
+                changed = !useUnits && (this.canvasWidth !== Math.round(w) || this.canvasHeight !== Math.round(h));
+            }
 
+            bb = this.getBoundingBox();
+            uninitialized = isNaN(bb[0]) || (useUnits &&
+                (Math.abs(bb[2] - bb[0]) < Mat.eps || Math.abs(bb[1] - bb[3]) < Mat.eps));
             this.canvasWidth = w;
             this.canvasHeight = h;
 
-            if (isNaN(bb[0]) ||
-                (
-                    (this.attr.unitx !== undefined && this.attr.unity !== undefined) &&
-                    (Math.abs(bb[2] - bb[0]) < Mat.eps || Math.abs(bb[1] - bb[3]) < Mat.eps)
-                )
-            ) {
-                if (this._pendingBoundingBox) {
-                    // There was a setBoundingBox call while the board was invisible.
-                    // This has to be handled now.
-                    p = this._pendingBoundingBox;
-                    this._pendingBoundingBox = null;
-                    // this.canvasWidth = w;
-                    // this.canvasHeight = h;
-                    this.setBoundingBox(p.bbox, p.keepaspectratio, 'keep');
+            if (uninitialized && this._pendingBoundingBox) {
+                // A setBoundingBox call while hidden takes precedence.
+                p = this._pendingBoundingBox;
+                this._pendingBoundingBox = null;
+                this.setBoundingBox(p.bbox, p.keepaspectratio, 'keep');
+            } else if (uninitialized || changed) {
+                if (useUnits) {
+                    // Use the same defaults as initBoard for omitted attributes.
+                    this.unitX = Type.def(this.attr.unitx, 50) * this.zoomX;
+                    this.unitY = Type.def(this.attr.unity, 50) * this.zoomY;
+                    x = 1 * Type.def(this.attr.originx, 150);
+                    y = 1 * Type.def(this.attr.originy, 150);
+                    this.origin = {
+                        usrCoords: [1, 0, 0],
+                        scrCoords: [1, x, y]
+                    };
                 } else {
-                    if (this.attr.unitx !== undefined && this.attr.unity !== undefined) {
-                        // Coordinate system specified by attributes
-                        // unitX, unitY, originX, originY
-                        this.unitX = this.attr.unitx * this.zoomX;
-                        this.unitY = this.attr.unity * this.zoomY;
-                        x = 1 * this.attr.originx;
-                        y = 1 * this.attr.originy;
-                        this.origin = {
-                            usrCoords: [1, 0, 0],
-                            scrCoords: [1, x, y]
-                        };
-                    } else {
-                        // Coordinate system specified by attribute boundingBox
-                        // setBoundingBox() is not enough ???
-                        // this.setBoundingBox(this.attr.boundingbox, this.keepaspectratio, 'keep');
-                        // Instead, we do the same as in JXG.JSXGraphinitBoard():
-                        this.recomputeUnits(w, h, this.attr.boundingbox);
-                    }
-                    this.canvasWidth = w;
-                    this.canvasHeight = h;
-                }
-            } else {
-                if (Type.exists(this._prevDim) && (this._prevDim.w !== w || this._prevDim.w !== h)) {
-
-                    if (this.attr.unitx !== undefined && this.attr.unity !== undefined) {
-                        // Coordinate system specified by attributes
-                        // unitX, unitY, originX, originY
-                        this.unitX = this.attr.unitx * this.zoomX;
-                        this.unitY = this.attr.unity * this.zoomY;
-                        x = 1 * this.attr.originx;
-                        y = 1 * this.attr.originy;
-                        this.origin = {
-                            usrCoords: [1, 0, 0],
-                            scrCoords: [1, x, y]
-                        };
-                    } else {
-                        // this._prevDim does exist, therefore updateContainerDims was called before.
-                        // The dimensions have changed, therefore recompute unitX, ...
-                        // We take the coordinate system specified by attribute boundingBox.
-                        // It is not expected that it is specified by attr.unitX ...
-                        this.recomputeUnits(w, h, this.attr.boundingbox);
-                    }
+                    this.recomputeUnits(w, h, this.attr.boundingbox);
                 }
             }
 
-            // Do nothing if the dimension did not change since being visible
-            // the last time. Note that if the div had display:none in the mean time,
-            // we did not store this._prevDim.
-            if (Type.exists(this._prevDim) && this._prevDim.w === w && this._prevDim.h === h) {
+            if (Type.exists(this._prevDim) && !changed) {
                 return this;
             }
 
@@ -4623,8 +4652,9 @@ JXG.extend(
                 if (!that._isResizing) {
                     that._isResizing = true;
                     // bb = entries[0].contentRect;
-                    window.setTimeout(function () {
+                    that._resizeTimeout = window.setTimeout(function () {
                         var bb = that._lastContentRect;
+                        that._resizeTimeout = null;
                         try {
                             that.updateContainerDims(bb.width, bb.height);
                         } catch (e) {
@@ -4674,7 +4704,8 @@ JXG.extend(
             }
             if (!this._isScrolling && !this._isResizing) {
                 this._isResizing = true;
-                window.setTimeout(function () {
+                this._resizeTimeout = window.setTimeout(function () {
+                    that._resizeTimeout = null;
                     that.updateContainerDims();
                     that._isResizing = false;
                 }, this.attr.resize.throttle);
@@ -4876,6 +4907,13 @@ JXG.extend(
                 vpinfoboxdigits = el.evalVisProp('infoboxdigits');
                 if (typeof el.infoboxText !== 'string') {
                     if (vpinfoboxdigits === 'auto') {
+                        // Suppress round-off on returning to an axis, unless visible at high zoom.
+                        if (Math.abs(xc) < 1e-14 && Math.abs(xc * this.unitX) < 0.5) {
+                            xc = 0;
+                        }
+                        if (Math.abs(yc) < 1e-14 && Math.abs(yc * this.unitY) < 0.5) {
+                            yc = 0;
+                        }
                         if (this.infobox.useLocale()) {
                             x = this.infobox.formatNumberLocale(xc);
                             y = this.infobox.formatNumberLocale(yc);
@@ -5054,11 +5092,7 @@ JXG.extend(
          * @see JXG.Board#getAllUnderMouse
          */
         getUsrCoordsOfMouse: function (evt) {
-            var cPos = this.getCoordsTopLeftCorner(),
-                absPos = Env.getPosition(evt, null, this.document),
-                x = absPos[0] - cPos[0],
-                y = absPos[1] - cPos[1],
-                newCoords = new Coords(Const.COORDS_BY_SCREEN, [x, y], this);
+            var newCoords = new Coords(Const.COORDS_BY_SCREEN, this.getMousePosition(evt), this);
 
             return newCoords.usrCoords.slice(1);
         },
@@ -5084,10 +5118,7 @@ JXG.extend(
          * @see JXG.Board#getAllUnderMouse
          */
         getAllObjectsUnderMouse: function (evt) {
-            var cPos = this.getCoordsTopLeftCorner(),
-                absPos = Env.getPosition(evt, null, this.document),
-                dx = absPos[0] - cPos[0],
-                dy = absPos[1] - cPos[1],
+            var pos = this.getMousePosition(evt),
                 elList = [],
                 el,
                 pEl,
@@ -5095,7 +5126,7 @@ JXG.extend(
 
             for (el = 0; el < len; el++) {
                 pEl = this.objectsList[el];
-                if (pEl.visPropCalc.visible && pEl.hasPoint && pEl.hasPoint(dx, dy)) {
+                if (pEl.visPropCalc.visible && pEl.hasPoint && pEl.hasPoint(pos[0], pos[1])) {
                     elList[elList.length] = pEl;
                 }
             }
@@ -5456,7 +5487,7 @@ JXG.extend(
                 this.keepaspectratio,
                 'update'
             );
-            return this.applyZoom();
+            return this.calculateSnapSizes();
         },
 
         /**
@@ -5497,7 +5528,7 @@ JXG.extend(
                 'update'
             );
 
-            return this.applyZoom();
+            return this.calculateSnapSizes();
         },
 
         /**
@@ -5525,7 +5556,7 @@ JXG.extend(
                     'reset'
                 );
             }
-            return this.applyZoom();
+            return this.calculateSnapSizes();
         },
 
         /**
@@ -5571,7 +5602,7 @@ JXG.extend(
                 'update'
             );
 
-            return this.applyZoom();
+            return this.calculateSnapSizes();
         },
 
         /**
@@ -5681,6 +5712,12 @@ JXG.extend(
                 return this;
             }
 
+            // freeBoard visits each registered object directly. Recursing here can
+            // reach the same slider again through its baseline's childElements.
+            if (this._isFreeing && this.objects[object.id] === object) {
+                return this;
+            }
+
             // Already removed (e.g. reached again through a parent's childElements
             // or View3D.removeObject). Removing it twice used to splice a live element.
             if (object._pos === -1 && this.objects[object.id] !== object) {
@@ -5692,17 +5729,26 @@ JXG.extend(
             }
 
             try {
-                // remove all children.
-                for (el in object.childElements) {
-                    if (object.childElements.hasOwnProperty(el)) {
-                        object.childElements[el].board._removeObj(object.childElements[el]);
+                // Remove all children.
+                if (object.type === Const.OBJECT_TYPE_VIEW3D) {
+                    // Remove all 3D elements in a view3d
+                    for (el in object.objects) {
+                        if (object.objects.hasOwnProperty(el)) {
+                            object.removeObject(object.objects[el]);
+                        }
                     }
-                }
+                } else {
+                    for (el in object.childElements) {
+                        if (object.childElements.hasOwnProperty(el)) {
+                            object.childElements[el].board._removeObj(object.childElements[el]);
+                        }
+                    }
 
-                // Remove all children in elements like turtle
-                for (el in object.objects) {
-                    if (object.objects.hasOwnProperty(el)) {
-                        object.objects[el].board._removeObj(object.objects[el]);
+                    // Remove all children in elements like turtle
+                    for (el in object.objects) {
+                        if (object.objects.hasOwnProperty(el)) {
+                            object.objects[el].board._removeObj(object.objects[el]);
+                        }
                     }
                 }
 
@@ -5756,6 +5802,13 @@ JXG.extend(
                     );
                 }
 
+                // The board shares one interval across all moveAlong and animate targets.
+                if (this.animationObjects[object.id] === object) {
+                    delete this.animationObjects[object.id];
+                    if (Type.isEmpty(this.animationObjects)) {
+                        this.stopAllAnimation();
+                    }
+                }
                 delete this.objects[object.id];
                 delete this.elementsByName[object.name];
 
@@ -6068,6 +6121,13 @@ JXG.extend(
                     pEl.updateSize();
                 }
 
+                // The faces and their 2D curves precede the polyhedron on the board.
+                // Updating them again would resample vertices after projection.
+                if (pEl.type === Const.OBJECT_TYPE_POLYHEDRON3D && pEl.update === pEl._updateFaces) {
+                    pEl.updateVisibility();
+                    continue;
+                }
+
                 // For updates of an element we distinguish if the dragged element is updated or
                 // other elements are updated.
                 // The difference lies in the treatment of gliders and points based on transformations.
@@ -6327,6 +6387,26 @@ JXG.extend(
         },
 
         /**
+         * Update a single board without following its dependencies.
+         * @param {JXG.Board} source Board that started the update.
+         * @param {JXG.GeometryElement} [drag] Element that caused the update.
+         * @private
+         */
+        _updateBoard: function (source, drag) {
+            var renderer;
+
+            this.prepareUpdate(drag).updateElements(drag).updateConditions();
+            renderer = this.renderer;
+            renderer.suspendRedraw(source);
+            try {
+                this.updateRenderer();
+            } finally {
+                renderer.unsuspendRedraw();
+            }
+            this.triggerEventHandlers(['update'], []);
+        },
+
+        /**
          * Runs through most elements and calls their update() method and update the conditions.
          * @param {JXG.GeometryElement} [drag] Element that caused the update.
          * @returns {JXG.Board} Reference to the board
@@ -6339,48 +6419,41 @@ JXG.extend(
             }
             this.inUpdate = true;
 
-            if (
-                this.attr.minimizereflow === 'all' &&
-                this.containerObj &&
-                this.renderer.type !== 'vml'
-            ) {
-                storeActiveEl = this.document.activeElement; // Store focus element
-                insert = this.renderer.removeToInsertLater(this.containerObj);
-            }
-
-            if (this.attr.minimizereflow === 'svg' && this.renderer.type === 'svg') {
-                storeActiveEl = this.document.activeElement;
-                insert = this.renderer.removeToInsertLater(this.renderer.svgRoot);
-            }
-
-            this.prepareUpdate(drag).updateElements(drag).updateConditions();
-
-            this.renderer.suspendRedraw(this);
-            this.updateRenderer();
-            this.renderer.unsuspendRedraw();
-            this.triggerEventHandlers(['update'], []);
-
-            if (insert) {
-                insert();
-                storeActiveEl.focus(); // Restore focus element
-            }
-
-            // To resolve dependencies between boards
-            // for (var board in JXG.boards) {
-            len = this.dependentBoards.length;
-            for (i = 0; i < len; i++) {
-                b = this.dependentBoards[i];
-                if (Type.exists(b) && b !== this) {
-                    b.updateQuality = this.updateQuality;
-                    b.prepareUpdate().updateElements().updateConditions();
-                    b.renderer.suspendRedraw(this);
-                    b.updateRenderer();
-                    b.renderer.unsuspendRedraw();
-                    b.triggerEventHandlers(['update'], []);
+            try {
+                if (
+                    this.attr.minimizereflow === 'all' &&
+                    this.containerObj &&
+                    this.renderer.type !== 'vml'
+                ) {
+                    storeActiveEl = this.document.activeElement;
+                    insert = this.renderer.removeToInsertLater(this.containerObj);
+                } else if (this.attr.minimizereflow === 'svg' && this.renderer.type === 'svg') {
+                    storeActiveEl = this.document.activeElement;
+                    insert = this.renderer.removeToInsertLater(this.renderer.svgRoot);
                 }
-            }
 
-            this.inUpdate = false;
+                try {
+                    this._updateBoard(this, drag);
+                } finally {
+                    if (insert) {
+                        insert();
+                        if (storeActiveEl) {
+                            storeActiveEl.focus();
+                        }
+                    }
+                }
+
+                len = this.dependentBoards.length;
+                for (i = 0; i < len; i++) {
+                    b = this.dependentBoards[i];
+                    if (Type.exists(b) && b !== this) {
+                        b.updateQuality = this.updateQuality;
+                        b._updateBoard(this);
+                    }
+                }
+            } finally {
+                this.inUpdate = false;
+            }
             return this;
         },
 
@@ -6390,9 +6463,14 @@ JXG.extend(
          * @returns {JXG.Board} Reference to the board
          */
         fullUpdate: function () {
+            var wasFullUpdate = this.needsFullUpdate;
+
             this.needsFullUpdate = true;
-            this.update();
-            this.needsFullUpdate = false;
+            try {
+                this.update();
+            } finally {
+                this.needsFullUpdate = wasFullUpdate;
+            }
             return this;
         },
 
@@ -6553,7 +6631,7 @@ JXG.extend(
                 offX = 0,
                 offY = 0,
                 zoom_ratio = 1,
-                ratio, dx, dy, prev_w, prev_h,
+                ratio, dx, dy, prev_w, prev_h, unit,
                 dim = Env.getDimensions(this.containerObj, this.document);
 
             if (!Type.isArray(bbox)) {
@@ -6604,7 +6682,14 @@ JXG.extend(
                 dy = bbox[1] - bbox[3];
                 prev_w = ux * dx;
                 prev_h = uy * dy;
-                if (w >= h) {
+                if (setZoom === 'reset' && !this.attr.unitx && !this.attr.unity &&
+                        this.attr.zoomx === 1 && this.attr.zoomy === 1) {
+                    // Fit both intervals as in initBoard. Explicit units and
+                    // initial zoom factors retain their own scale below.
+                    unit = Math.min(Math.abs(w / dx), Math.abs(h / dy));
+                    this.unitX = Mat.sign(dx) * unit;
+                    this.unitY = Mat.sign(dy) * unit;
+                } else if (w >= h) {
                     if (prev_w >= prev_h) {
                         this.unitY = h / dy;
                         this.unitX = this.unitY * ratio;
@@ -6634,8 +6719,6 @@ JXG.extend(
                 this.keepaspectratio = false;
             }
 
-            this.moveOrigin(-this.unitX * (bbox[0] - offX), this.unitY * (bbox[1] + offY));
-
             if (setZoom === 'update') {
                 this.zoomX *= this.unitX / ux;
                 this.zoomY *= this.unitY / uy;
@@ -6643,6 +6726,9 @@ JXG.extend(
                 this.zoomX = Type.exists(this.attr.zoomx) ? this.attr.zoomx : 1.0;
                 this.zoomY = Type.exists(this.attr.zoomy) ? this.attr.zoomy : 1.0;
             }
+
+            // moveOrigin redraws elements that depend on the zoom factors.
+            this.moveOrigin(-this.unitX * (bbox[0] - offX), this.unitY * (bbox[1] + offY));
 
             return this;
         },
@@ -6976,7 +7062,7 @@ JXG.extend(
             }
 
             // Redraw navbar to handle the remaining show* attributes
-            node = this.containerObj.ownerDocument.getElementById(this.container + "_navigationbar");
+            node = this.containerObj && this.containerObj.ownerDocument.getElementById(this.container + "_navigationbar");
             if (Type.exists(node)) {
                 node.remove();
                 this.renderer.drawNavigationBar(this, this.attr.navbar);

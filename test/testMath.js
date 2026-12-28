@@ -229,6 +229,17 @@ describe("Test JXG.Math", function () {
         expect(JXG.Math.log(10, -2)).toBeNaN();
     });
 
+    it("log exact powers", function () {
+        // log(x) / log(b) alone gives 2.9999999999999996 for log(1000, 10)
+        expect(JXG.Math.log(1000, 10)).toBe(3);
+        expect(JXG.Math.log(1e15, 10)).toBe(15);
+        expect(JXG.Math.log(0.001, 10)).toBe(-3);
+        expect(JXG.Math.log(125, 5)).toBe(3);
+        expect(JXG.Math.log(Math.pow(2, 50), 2)).toBe(50);
+        expect(Math.floor(JXG.Math.log(1000, 10))).toBe(3);
+        expect(JXG.Math.log(30, 3)).toBeCloseTo(Math.log(30) / Math.log(3), 15);
+    });
+
     it("log10", function () {
         var k;
 
@@ -264,6 +275,15 @@ describe("Test JXG.Math", function () {
 
     it("lcm", function () {
         expect(JXG.Math.lcm(NaN, 3)).toEqual(NaN);
+        expect(JXG.Math.lcm(4, 6)).toEqual(12);
+        expect(JXG.Math.lcm(-4, 6)).toEqual(12);
+        expect(JXG.Math.lcm(4, -6)).toEqual(12);
+        expect(JXG.Math.lcm(-4, -6)).toEqual(12);
+        expect(JXG.Math.lcm(0, 5)).toEqual(0);
+        // a * b is past 2^53, so dividing the product by the gcd gave 8070246676799.999
+        expect(JXG.Math.lcm(7591953600, 335589100)).toEqual(8070246676800);
+        expect(JXG.Math.lcm(15175886075, 661511375)).toEqual(16010559809125);
+        expect(JXG.Math.lcm(Math.pow(2, 40), Math.pow(2, 41))).toEqual(Math.pow(2, 41));
     });
 
     it("decToFraction carries a fraction that rounds to 1", function () {
@@ -294,3 +314,44 @@ describe("Test JXG.Math", function () {
 //     },
 
 // });
+
+describe("Interval evaluation of error functions", function () {
+    var ia = JXG.Math.IntervalArithmetic;
+
+    it("Encloses the endpoints and interior of monotone error functions", function () {
+        var x = ia.Interval(-0.5, 0.75);
+
+        ["erf", "erfc", "erfi"].forEach(function (name) {
+            var range = ia[name](x),
+                a = JXG.Math[name](x.lo),
+                b = JXG.Math[name](x.hi);
+
+            expect(range.lo).toBeLessThanOrEqual(Math.min(a, b));
+            expect(range.hi).toBeGreaterThanOrEqual(Math.max(a, b));
+            expect(range.lo).toBeCloseTo(Math.min(a, b), 12);
+            expect(range.hi).toBeCloseTo(Math.max(a, b), 12);
+            expect(ia.isEmpty(ia[name](ia.EMPTY))).toBeTrue();
+            expect(ia[name](0).lo).toBeCloseTo(JXG.Math[name](0), 12);
+        });
+    });
+
+    it("Keeps the last representable argument below 1 finite", function () {
+        var x = 0.9999999999999999,
+            v = JXG.Math.erfi(x);
+
+        expect(v).toBeCloseTo(5.863584748755169, 12);
+        expect(v).toBe(-JXG.Math.erfi(-x));
+        expect(ia.erfi(x).hi).toBeCloseTo(v, 12);
+        expect(JXG.Math.erfi(1)).toBe(Infinity);
+    });
+
+    it("Intersects the argument of the inverse error function with its domain", function () {
+        var range = ia.erfi(ia.Interval(-2, 0.5));
+
+        expect(range.lo).toBe(-Infinity);
+        expect(range.hi).toBeCloseTo(0.4769362762044699, 12);
+        expect(ia.erfi(ia.Interval(0, 1)).hi).toBe(Infinity);
+        expect(ia.isEmpty(ia.erfi(ia.Interval(1.1, 1.2)))).toBeTrue();
+        expect(ia.isEmpty(ia.erfi(ia.Interval(-2, -1.1)))).toBeTrue();
+    });
+});
